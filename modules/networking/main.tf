@@ -33,6 +33,8 @@ resource "aws_security_group_rule" "allow_ssh" {
   security_group_id = data.aws_security_group.web_sg.id
 }
 
+# Note: Egress rules already exist on the web security group, so we don't need to add them
+
 # Create a new DB security group since none exist with 3306
 resource "aws_security_group" "db_sg" {
   name        = "wordpress-db-sg-exam"

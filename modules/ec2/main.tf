@@ -15,7 +15,9 @@ resource "aws_instance" "wordpress" {
   instance_type          = "t3.micro"
   subnet_id              = var.subnet_id
   vpc_security_group_ids = [var.web_sg_id]
-  key_name               = "ansible_keypair" # Using an existing key pair from the list
+  key_name               = "exam-key" # Using the newly imported key pair
+
+  user_data_replace_on_change = true
 
   user_data = templatefile("${path.root}/install_wordpress.sh", {
     db_name     = var.db_name
