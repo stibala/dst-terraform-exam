@@ -19,46 +19,48 @@ done
 echo "Found 10GB device at $DEVICE"
 
 # Format the volume if it's new
-if [ -z "$(lsblk -f $DEVICE | grep -v FSTYPE | awk '{print $2}')" ]; then
+if [ -z "$(blkid -o value -s TYPE "$DEVICE" 2>/dev/null)" ]; then
   echo "Formatting $DEVICE..."
   # Use ext4 for better compatibility across different OS
-  mkfs -t ext4 $DEVICE
+  mkfs -t ext4 "$DEVICE"
 fi
 
 # Create mount point and mount the volume
 mkdir -p /var/www/html
-mount $DEVICE /var/www/html
+mount "$DEVICE" /var/www/html
 
 # Ensure the mount persists across reboots
-echo "$DEVICE /var/www/html ext4 defaults,nofail 0 2" >> /etc/fstab
+grep -q "^$DEVICE /var/www/html " /etc/fstab || echo "$DEVICE /var/www/html ext4 defaults,nofail 0 2" >> /etc/fstab
 
 # Detect OS and install dependencies
-if [ -f /etc/debian_version ]; then
-  # Ubuntu/Debian
+. /etc/os-release
+if [ "$ID" = "ubuntu" ] || [ "$ID_LIKE" = "debian" ]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -y
-  apt-get install -y apache2 php libapache2-mod-php php-mysql mariadb-client wget
-
-  # Start Apache
+  apt-get install -y apache2 php libapache2-mod-php php-mysql mariadb-client wget tar
   systemctl start apache2
   systemctl enable apache2
-
   WEB_USER="www-data"
   WEB_GROUP="www-data"
-elif [ -f /etc/redhat-release ]; then
-  # Amazon Linux 2 / RHEL
-  yum update -y
-  amazon-linux-extras install -y php8.1 mariadb10.5
-  yum install -y httpd mariadb
-
-  # Start Apache
+elif [ "$ID" = "amzn" ] || echo "$ID_LIKE" | grep -Eq "fedora|rhel|centos"; then
+  if command -v dnf >/dev/null 2>&1; then
+    dnf -y update
+    dnf -y install httpd php php-mysqlnd mariadb105 wget tar
+  else
+    yum -y update
+    if command -v amazon-linux-extras >/dev/null 2>&1; then
+      amazon-linux-extras enable php8.2 || true
+      yum clean metadata
+    fi
+    yum -y install httpd php php-mysqlnd mariadb wget tar
+  fi
   systemctl start httpd
   systemctl enable httpd
-
   WEB_USER="apache"
   WEB_GROUP="apache"
 else
-  echo "Unsupported OS"
+  echo "Unsupported OS: $ID"
+  cat /etc/os-release || true
   exit 1
 fi
 
@@ -73,28 +75,25 @@ rm -rf wordpress latest.tar.gz
 cd /var/www/html
 cp wp-config-sample.php wp-config.php
 
-# Safely write variables to wp-config.php by leveraging base64 to avoid shell expansion issues
+# Safely write variables to wp-config.php
 DB_NAME_B64=$(echo -n "${db_name}" | base64)
 DB_USER_B64=$(echo -n "${db_username}" | base64)
 DB_PASS_B64=$(echo -n "${db_password}" | base64)
 DB_HOST_B64=$(echo -n "${db_endpoint}" | base64)
 
-# Use unquoted heredoc for shell variable expansion
 cat <<EOF_PHP > wp-setup-config.php
 <?php
-\$db_name = base64_decode('$DB_NAME_B64');
-\$db_user = base64_decode('$DB_USER_B64');
-\$db_pass = base64_decode('$DB_PASS_B64');
-\$db_host = base64_decode('$DB_HOST_B64');
+\$db_name = base64_decode("$DB_NAME_B64");
+\$db_user = base64_decode("$DB_USER_B64");
+\$db_pass = addslashes(base64_decode("$DB_PASS_B64"));
+\$db_host = base64_decode("$DB_HOST_B64");
 
 \$config = file_get_contents('wp-config.php');
 
-// Regex to replace the definitions, handling the single quotes in values correctly
-\$config = preg_replace("/(define\( 'DB_NAME', ')(.*)('\) ;)/", "\\\${1}" . \$db_name . "\\\${3}", \$config);
-\$config = preg_replace("/(define\( 'DB_USER', ')(.*)('\) ;)/", "\\\${1}" . \$db_user . "\\\${3}", \$config);
-// For the password, we use addslashes to handle the single quote in '9C#s5\'20Gp'
-\$config = preg_replace("/(define\( 'DB_PASSWORD', ')(.*)('\) ;)/", "\\\${1}" . addslashes(\$db_pass) . "\\\${3}", \$config);
-\$config = preg_replace("/(define\( 'DB_HOST', ')(.*)('\) ;)/", "\\\${1}" . \$db_host . "\\\${3}", \$config);
+\$config = str_replace('database_name_here', \$db_name, \$config);
+\$config = str_replace('username_here', \$db_user, \$config);
+\$config = str_replace('password_here', \$db_pass, \$config);
+\$config = str_replace('localhost', \$db_host, \$config);
 
 file_put_contents('wp-config.php', \$config);
 ?>
